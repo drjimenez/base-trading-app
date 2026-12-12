@@ -191,6 +191,9 @@
   .fr-reg{font-size:22px;font-weight:700;margin-top:2px}
   .fr-niv{margin:6px 0 4px 18px;padding:0;font-size:13.5px;line-height:1.5}
   .warn{color:var(--warn)}
+  .fr-px{margin:10px 0 2px} .fr-px .kpi b{font-size:17px}
+  .fr-ley{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:4px} .fr-ley i{display:inline-block;width:10px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}
+  .fr-obj{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid var(--line)} .fr-obj b{font-size:16px} .fr-obj-p{font-size:20px!important}
   select{width:100%;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--txt);font-size:16px;margin-bottom:10px;-webkit-appearance:none}
 </style>
 </head>
@@ -605,6 +608,48 @@ async function verFractal(silencioso) {
   estado.timer = setInterval(() => { if (estado.tab === "enjuego" && enJuegoModo === "fractal" && !document.hidden) verFractal(true); }, 60000);
 }
 
+function proyeccionFractal(det) {
+  const e = det?.estado || {}, f = e.fractal, px = Number(e.precio);
+  const lado = f && f.fase !== "sin_setup" && f.fase !== "invalidado" ? f.lado : null;
+  const pr = lado === 1 ? det.prob_largo : lado === -1 ? det.prob_corto : null;
+  if (lado && f) {
+    const pts = [{ precio: f.objetivo, etq: "Objetivo 1 · lado opuesto de C1", prob: pr?.p_exito, n: pr?.n }];
+    if (f.objetivo2 != null) pts.push({ precio: f.objetivo2, etq: "Objetivo 2 · siguiente nivel fractal", prob: pr?.p_t2, n: pr?.n2 });
+    return { tipo: "fractal", lado, desde: f.fase === "entrada" ? Number(f.entrada) : px, pts, invalida: f.c2_extremo };
+  }
+  const rs = det?.stats?.regimen?.[e.regimen], atr = Number(e.atr) || 0;
+  const pSube = rs && rs.n ? rs.sube / rs.n : null;
+  if (["alcista", "reversion_alcista"].includes(e.regimen))
+    return { tipo: "regimen", lado: 1, desde: px, invalida: e.nivel_abajo,
+      pts: [{ precio: Math.max(Number(e.nivel_arriba) || 0, px + atr), etq: "Próximo máximo fractal (o 1 ATR)", prob: pSube, n: rs?.n, prob4h: true }] };
+  if (["bajista", "reversion_bajista"].includes(e.regimen))
+    return { tipo: "regimen", lado: -1, desde: px, invalida: e.nivel_arriba,
+      pts: [{ precio: Math.min(Number(e.nivel_abajo) || Infinity, px - atr), etq: "Próximo mínimo fractal (o 1 ATR)", prob: pSube == null ? null : 1 - pSube, n: rs?.n, prob4h: true }] };
+  if (e.regimen === "acumulacion")
+    return { tipo: "rango", lado: 0, desde: px, pts: [
+      { precio: e.nivel_arriba, etq: "Techo del rango", prob: pSube, n: rs?.n, prob4h: true },
+      { precio: e.nivel_abajo, etq: "Piso del rango", prob: pSube == null ? null : 1 - pSube, n: rs?.n, prob4h: true }] };
+  return null;
+}
+
+function htmlProyeccion(det) {
+  const pj = proyeccionFractal(det); if (!pj) return "";
+  const sim = det.simbolo, px = (v) => fmtPx(sim, v), desde = Number(pj.desde);
+  const dist = (v) => { const d = (Number(v) / desde - 1) * 100; return `${d > 0 ? "+" : ""}${d.toFixed(2)}%`; };
+  const titulo = pj.tipo === "fractal" ? `Proyección del modelo fractal (${frLado(pj.lado).toLowerCase()})`
+    : pj.tipo === "rango" ? "Proyección: rango de acumulación" : `Proyección por régimen (${pj.lado === 1 ? "al alza" : "a la baja"})`;
+  const filas = pj.pts.map((t) => `<div class="fr-obj"><div><div class="nota">${t.etq}</div><b>${px(t.precio)}</b> <span class="nota">${dist(t.precio)}</span></div>
+    <div class="der"><b class="fr-obj-p">${frPct(t.prob)}</b>${t.n ? `<div class="nota">${t.n} casos${t.prob4h ? " · a 4 h" : ""}</div>` : ""}</div></div>`).join("");
+  const nota = pj.tipo === "fractal"
+    ? "Probabilidad histórica de que el precio llegue a cada objetivo antes de tocar el stop (dentro de 8 h). El objetivo 2 es el siguiente máximo/mínimo fractal de 30 min."
+    : pj.tipo === "rango" ? "Sin setup fractal activo: el precio oscila entre estos niveles. El % es la frecuencia con que el precio estuvo más arriba (techo) o más abajo (piso) 4 h después en este estado."
+    : "Sin setup fractal activo: proyección hacia el siguiente nivel fractal en la dirección de la tendencia. El % es la frecuencia con que el precio estuvo en esa dirección 4 h después en este régimen.";
+  return `<div class="grupo">${titulo}</div>
+    ${filas}
+    ${pj.invalida != null ? `<div class="fr-obj"><div><div class="nota">Invalidación${pj.tipo === "fractal" ? " · stop en el extremo de C2" : " · nivel opuesto"}</div><b class="down">${px(pj.invalida)}</b> <span class="nota">${dist(pj.invalida)}</span></div></div>` : ""}
+    <div class="nota" style="margin-top:6px">${nota}</div>`;
+}
+
 function pintarFractalDetalle(det) {
   if (!det || !det.estado) return `<div class="card"><div class="vacio">Sin análisis para este activo todavía.</div></div>`;
   const e = det.estado, s = det.stats || {}, sim = det.simbolo, px = (v) => fmtPx(sim, v);
@@ -641,7 +686,11 @@ function pintarFractalDetalle(det) {
   const lin = (p, t) => p ? `<tr><td>${t}</td><td><b>${frPct(p.p_exito)}</b></td><td>${frPct(p.p_entrada)}</td><td>${p.n}</td><td class="${p.expectativa >= 0 ? "up" : "down"}">${p.expectativa > 0 ? "+" : ""}${Number(p.expectativa).toFixed(2)} R</td></tr>` : "";
   return `<div class="card fr-det">
     <div class="vivo-cab"><h3 style="margin:0">${esc(nombreCorto(sim))}</h3><span class="der px">${px(e.precio)}</span></div>
-    <div class="nota">${fresco ? "Última vela " + frHora(e.ultima_5m) : "Mercado cerrado · último dato " + frHora(e.ultima_5m)}</div>
+    <div class="nota">${fresco ? "Precio actual a las " + frHora(e.ultima_5m) : "Mercado cerrado · último dato " + frHora(e.ultima_5m)}</div>
+    ${e.cierre_anterior != null ? `<div class="grid3 fr-px">
+      <div class="kpi"><span>Cierre anterior</span><b>${px(e.cierre_anterior)}</b><div class="nota">${frHora(e.cierre_anterior_ts)}</div></div>
+      <div class="kpi"><span>Actual</span><b>${px(e.precio)}</b><div class="nota">${frHora(e.ultima_5m)}</div></div>
+      <div class="kpi"><span>Cambio</span><b class="${clase(e.precio - e.cierre_anterior)}">${fmtPct((e.precio / e.cierre_anterior - 1) * 100)}</b></div></div>` : ""}
     <div class="grupo" style="margin-top:12px">Comportamiento actual</div>
     <div class="fr-reg ${reg[1]}">${reg[0]}</div>
     <p class="nota" style="margin:4px 0">${reg[2]} ${statReg}</p>
@@ -651,6 +700,8 @@ function pintarFractalDetalle(det) {
     ${pr ? `<div class="ej-fila"><div><div class="nota">Probabilidad de llegar al objetivo antes que al stop (${frLado(pr.lado).toLowerCase()}${pr.base === "regimen" ? ", en este régimen" : ""})</div>
         <div class="nota">IC 90 %: ${frPct(pr.ic?.[0])}–${frPct(pr.ic?.[1])} · ${pr.n} operaciones · R planeado medio ${Number(pr.r_plan).toFixed(2)}</div></div>
       <div class="ej-pct ${pr.p_exito >= 0.5 ? "up" : "down"}">${frPct(pr.p_exito)}</div></div>` : ""}
+    ${htmlProyeccion(det)}
+    <div class="grupo">Estadística del modelo por lado</div>
     <div class="tabla-scroll"><table class="tabla"><tr><th>Lado</th><th>Acierto</th><th>Da entrada</th><th>Casos</th><th>Expectativa</th></tr>
       ${lin(det.prob_largo, "Largo")}${lin(det.prob_corto, "Corto")}</table></div>
     <div class="nota" style="margin-top:6px">"Da entrada": % de setups en que hubo CISD durante C3. La expectativa resta las pérdidas: un acierto alto con objetivos cortos (R &lt; 1) puede seguir perdiendo.</div>
@@ -665,18 +716,39 @@ function graficoFractal(det) {
   const ch = LightweightCharts.createChart(el, { ...opcionesGrafico(el, 300), timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false } });
   estado.charts.push(ch);
   const dec = decimales(sim, Number(det.velas.at(-1).c));
-  const s = ch.addCandlestickSeries({ upColor: "#22c55e", downColor: "#ef4444", borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444",
+  const s = ch.addCandlestickSeries({ upColor: "#22c55e", downColor: "#ef4444", borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444", lastValueVisible: false, priceLineVisible: false,
     priceFormat: { type: "price", precision: dec, minMove: Math.pow(10, -dec) } });
   const off = -new Date().getTimezoneOffset() * 60;
   s.setData(det.velas.map((v) => ({ time: Math.floor(new Date(v.t).getTime() / 1000) + off, open: +v.o, high: +v.h, low: +v.l, close: +v.c })));
-  const linea = (p, color, t, estilo = 2) => p != null && s.createPriceLine({ price: +p, color, lineWidth: 1, lineStyle: estilo, axisLabelVisible: true, title: t });
-  linea(e.nivel_arriba, "#8a9bb8", "nivel ↑"); linea(e.nivel_abajo, "#8a9bb8", "nivel ↓");
-  if (f && f.fase !== "sin_setup") {
+  // sin título sobre el gráfico (taparía la proyección): la leyenda va debajo
+  const linea = (p, color, t, estilo = 2, eje = true) => p != null && s.createPriceLine({ price: +p, color, lineWidth: 1, lineStyle: estilo, axisLabelVisible: eje, title: "" });
+  linea(e.cierre_anterior, "#cbd5e1", "cierre ant.", 1);
+  linea(e.precio, "#60a5fa", "actual", 0);
+  linea(e.nivel_arriba, "#8a9bb8", "nivel ↑", 2, false); linea(e.nivel_abajo, "#8a9bb8", "nivel ↓", 2, false);
+  if (f && f.fase !== "sin_setup" && f.fase !== "invalidado") {
     if (f.fase === "entrada") linea(f.entrada, "#60a5fa", "entrada", 0);
     else linea(f.nivel_cisd, "#f59e0b", "CISD");
-    linea(f.c2_extremo, "#ef4444", "stop"); linea(f.objetivo, "#22c55e", "objetivo");
+    linea(f.c2_extremo, "#ef4444", "stop"); linea(f.objetivo, "#22c55e", "objetivo 1");
+    if (f.objetivo2 != null) linea(f.objetivo2, "#16a34a", "objetivo 2");
   }
-  ch.timeScale().fitContent();
+  // proyección: trazo punteado desde la última vela hacia los objetivos (2 h por tramo)
+  const pj = proyeccionFractal(det);
+  if (pj) {
+    const t0 = Math.floor(new Date(det.velas.at(-1).t).getTime() / 1000) + off + 1800;
+    const ramas = pj.tipo === "rango" ? pj.pts.map((p) => [p]) : [pj.pts];
+    ramas.forEach((pts) => {
+      const ls = ch.addLineSeries({ color: pj.lado === -1 ? "#ef4444" : pj.lado === 1 ? "#22c55e" : "#f59e0b", lineWidth: 2, lineStyle: 2,
+        priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+      ls.setData([{ time: t0, value: Number(e.precio) }, ...pts.map((p, i) => ({ time: t0 + (i + 1) * 7200, value: Number(p.precio) }))]);
+    });
+  }
+  const nv = det.velas.length;
+  ch.timeScale().setVisibleLogicalRange({ from: Math.max(0, nv - 60), to: nv + 12 });
+  const ley = document.createElement("div");
+  ley.className = "nota fr-ley";
+  ley.innerHTML = [["#cbd5e1", "cierre anterior"], ["#60a5fa", "actual / entrada"], ["#ef4444", "stop"], ["#22c55e", "objetivos"], ["#f59e0b", "nivel CISD"], ["#8a9bb8", "niveles fractales"]]
+    .map(([c, t]) => `<span><i style="background:${c}"></i>${t}</span>`).join("") + "<span>· punteado: proyección</span>";
+  el.after(ley);
 }
 
 // ===================== BACKTEST DE ESTRATEGIAS (Fase 3) =====================
@@ -1576,12 +1648,15 @@ async function verAgActivo(sim) {
   const rep = p.reporte?.datos || {};
   const pr = rep.precio || {}, t = rep.tecnico || {}, ed = p.estado_datos || {};
   const plan = rep.plan_sesion;
+  let frd = null;
+  try { frd = (await rpc("app_fractal", { p_simbolo: sim })).detalle; } catch (_) { /* activo sin velas de FOREX.com */ }
   c.innerHTML = `
     <div class="ef resumen">
       <div class="ej-fila"><div><div class="big">${fmtPx(sim, pr.cierre)}</div><div class="nota">Cierre ${esc(rep.fecha || "—")}</div></div>
         <div><span class="pill ${clase(pr.cambio_1d)}">${pctF(pr.cambio_1d)}</span><div class="nota">día</div></div></div>
       <p style="margin-top:10px">${esc(p.reporte?.resumen || "Sin reporte todavía.")}</p>
     </div>
+    ${frd?.estado ? pintarFractalDetalle(frd) : ""}
     <div class="card"><h3>Técnico</h3><div class="grid3">
       <div class="kpi"><span>Tendencia</span><b>${esc(t.tendencia || "—")}</b></div>
       <div class="kpi"><span>RSI 14</span><b class="${t.rsi_14 < 30 ? "down" : t.rsi_14 > 70 ? "up" : ""}">${t.rsi_14 != null ? Number(t.rsi_14).toFixed(0) : "—"}</b></div>
@@ -1610,6 +1685,7 @@ async function verAgActivo(sim) {
     <div class="card"><h3>${puntoSem(ed.semaforo)} Calidad de datos</h3>
       <p class="nota" style="margin:0 0 6px">Último diario ${esc(ed.ultimo_diario || "—")} · atraso ${ed.dias_atraso ?? "—"} día(s) · última vela 5 min ${fh(ed.ultima_vela_5m)}</p>
       ${(p.incidencias_abiertas || []).map((i) => `<div class="nota">• ${esc(i.fecha)} — ${esc(INCID[i.tipo] || i.tipo)}: ${esc(i.detalle)}</div>`).join("") || '<div class="nota">Sin incidencias abiertas.</div>'}</div>`;
+  if (frd?.estado) graficoFractal(frd);
 }
 
 function pintarAgEstrategias(el, filas) {
