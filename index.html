@@ -184,6 +184,13 @@
   .llave details.ll-nodo>summary .ll-lbl{font-weight:600}
   .llave .ll-hijos{margin-left:10px;padding-left:9px;border-left:1px solid var(--line)}
   .llave .ll-hoja .ll-lbl{padding-left:12px}
+  .fr-scroll{scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;margin:0 -4px 6px;padding:2px 4px 10px}
+  .fr-chip{scroll-snap-align:center;display:flex;gap:6px;align-items:baseline;padding:8px 14px}
+  .fr-chip.on{border-color:var(--acc);color:var(--txt);background:var(--panel2)}
+  .fr-fila{cursor:pointer} .fr-fila.sel{border-color:var(--acc)}
+  .fr-reg{font-size:22px;font-weight:700;margin-top:2px}
+  .fr-niv{margin:6px 0 4px 18px;padding:0;font-size:13.5px;line-height:1.5}
+  .warn{color:var(--warn)}
   select{width:100%;padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--panel);color:var(--txt);font-size:16px;margin-bottom:10px;-webkit-appearance:none}
 </style>
 </head>
@@ -457,7 +464,7 @@ async function cargarIntradia(sim) {
 // Velas de 5 min que el recolector guarda cada 5 minutos (~15 min de retraso de Yahoo).
 // Secciones como Edgeful: en juego · formándose · completado, y barra de sesgo diario.
 let enJuegoModo = "vivo";
-const segModoHtml = () => `<div class="seg" id="seg-modo">${[["vivo", "En vivo (hoy)"], ["diario", "Última vela diaria"]].map(([k, t]) =>
+const segModoHtml = () => `<div class="seg" id="seg-modo">${[["vivo", "En vivo (hoy)"], ["fractal", "Fractal 30 min"], ["diario", "Última vela diaria"]].map(([k, t]) =>
   `<button data-modo="${k}" class="${enJuegoModo === k ? "on" : ""}">${t}</button>`).join("")}</div>`;
 function activarSegModo() {
   document.querySelectorAll("#seg-modo button").forEach((b) => b.addEventListener("click", () => { enJuegoModo = b.dataset.modo; verEnJuego(); }));
@@ -465,6 +472,7 @@ function activarSegModo() {
 async function verEnJuego() {
   clearInterval(estado.timer);
   if (enJuegoModo === "vivo") return verEnVivo();
+  if (enJuegoModo === "fractal") return verFractal();
   return verEnJuegoDiario();
 }
 
@@ -531,6 +539,144 @@ async function verEnVivo(silencioso) {
   pinta();
   clearInterval(estado.timer);
   estado.timer = setInterval(() => { if (estado.tab === "enjuego" && enJuegoModo === "vivo" && !document.hidden) verEnVivo(true); }, 60000);
+}
+
+// ===================== MODELO FRACTAL 30 MIN (velas de FOREX.com) =====================
+// C1 · C2 · C3 en 30 min: C2 barre el máximo/mínimo de C1 y cierra dentro; entrada al CISD en 5 min durante C3;
+// stop en el extremo de C2; objetivo el lado opuesto de C1. Régimen con fractales de Williams + EMA 20/50.
+let fractalSel = pref.leer("fractal_sel", null), fractalDatos = null;
+const FR_REG = {
+  alcista: ["Tendencia alcista", "up", "Máximos y mínimos fractales crecientes en 30 min y precio sobre la EMA 50."],
+  bajista: ["Tendencia bajista", "down", "Máximos y mínimos fractales decrecientes en 30 min y precio bajo la EMA 50."],
+  acumulacion: ["Acumulación", "mut", "Sin estructura de tendencia: el precio se mueve dentro de un rango."],
+  reversion_bajista: ["Posible reversión bajista", "down", "La estructura es alcista, pero el precio perdió la EMA 20 y esta ya gira a la baja."],
+  reversion_alcista: ["Posible reversión alcista", "up", "La estructura es bajista, pero el precio recuperó la EMA 20 y esta ya gira al alza."],
+};
+const FR_FASE = { entrada: "Entrada activa", esperando_cisd: "Setup armado · esperando CISD", invalidado: "Setup invalidado", sin_setup: "Sin setup" };
+const frPct = (p) => p == null ? "—" : Math.round(p * 100) + "%";
+const frLado = (l) => l === 1 ? "Largo" : "Corto";
+const frHora = (t) => t ? new Date(t).toLocaleString("es-CR", { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "—";
+
+async function verFractal(silencioso) {
+  $("#titulo").textContent = "En juego";
+  const c = $("#contenido");
+  if (!silencioso) c.innerHTML = segModoHtml() + `<div class="vacio">Cargando…</div>`;
+  let d;
+  try { d = await rpc("app_fractal", { p_simbolo: fractalSel }); } catch (e) { if (!silencioso) mostrarError(e); return; }
+  if (estado.tab !== "enjuego" || enJuegoModo !== "fractal") return;
+  const activos = d.activos || [];
+  if (!activos.length) { c.innerHTML = segModoHtml() + `<div class="vacio">Todavía no hay análisis fractal.</div>`; activarSegModo(); return; }
+  if (!fractalSel || !activos.some((a) => a.simbolo === fractalSel)) {
+    fractalSel = activos[0].simbolo; pref.guardar("fractal_sel", fractalSel);
+    try { d = await rpc("app_fractal", { p_simbolo: fractalSel }); } catch (e) { return mostrarError(e); }
+  }
+  fractalDatos = d;
+  const selector = `<div class="chips fr-scroll" id="fr-scroll">${activos.map((a) => {
+    const pr = a.prob?.p_exito;
+    return `<button class="chip fr-chip ${a.simbolo === fractalSel ? "on" : ""}" data-fs="${esc(a.simbolo)}">
+      <b>${esc(nombreCorto(a.simbolo))}</b> <span class="${a.fase === "entrada" ? "up" : a.fase === "esperando_cisd" ? "warn" : "mut"}">${frPct(pr)}</span></button>`;
+  }).join("")}</div>`;
+  const filas = activos.map((a) => {
+    const reg = FR_REG[a.regimen] || ["Sin datos", "mut", ""];
+    const p = a.prob;
+    return `<div class="card fr-fila ${a.simbolo === fractalSel ? "sel" : ""}" data-fs="${esc(a.simbolo)}">
+      <div class="vivo-cab"><b>${esc(nombreCorto(a.simbolo))}</b> <span class="tag ${reg[1]}">${reg[0]}</span>
+        <span class="der px">${a.precio != null ? fmtPx(a.simbolo, a.precio) : ""}</span></div>
+      <div class="vivo-cuerpo"><div><b>${FR_FASE[a.fase] || a.fase}</b>
+        <div class="nota">${p ? `${frLado(p.lado)} · ${p.n} casos · expectativa ${p.expectativa > 0 ? "+" : ""}${Number(p.expectativa).toFixed(2)} R` : "Sin muestra"}${a.fresco ? "" : " · mercado cerrado"}</div></div>
+        <div class="ej-pct ${p && p.p_exito >= 0.5 ? "up" : "down"}" style="font-size:28px">${frPct(p?.p_exito)}</div></div></div>`;
+  }).join("");
+  const hora = new Date(d.generado).toLocaleTimeString("es-CR", { hour: "2-digit", minute: "2-digit" });
+  c.innerHTML = `${segModoHtml()}
+    <div class="nota" style="margin:0 2px 8px">Desliza y toca un activo para ver su análisis.${d.favoritos ? " Activos: tus favoritos de FOREX.com." : " Activos: todos los mercados de FOREX.com de la base (tu lista de favoritos de la API está vacía)."}</div>
+    ${selector}
+    <div id="fr-det">${pintarFractalDetalle(d.detalle)}</div>
+    <div class="grupo">Probabilidad por activo <span class="mut">(${activos.length})</span></div>
+    <div class="nota" style="margin:-2px 2px 8px">Probabilidad histórica de que el modelo fractal llegue al objetivo antes que al stop, en el lado del setup actual o de la tendencia. Primero las entradas activas.</div>
+    ${filas}
+    <p class="nota">Velas de 1 min de FOREX.com (demo) agrupadas en 5 y 30 min; el análisis se recalcula cada 5 minutos. Actualizado ${hora}. Frecuencias históricas, no garantías.</p>`;
+  activarSegModo();
+  c.querySelectorAll("[data-fs]").forEach((b) => b.addEventListener("click", () => {
+    fractalSel = b.dataset.fs; pref.guardar("fractal_sel", fractalSel); verFractal(true);
+  }));
+  const chip = c.querySelector(".fr-chip.on"); chip?.scrollIntoView({ block: "nearest", inline: "center" });
+  graficoFractal(d.detalle);
+  clearInterval(estado.timer);
+  estado.timer = setInterval(() => { if (estado.tab === "enjuego" && enJuegoModo === "fractal" && !document.hidden) verFractal(true); }, 60000);
+}
+
+function pintarFractalDetalle(det) {
+  if (!det || !det.estado) return `<div class="card"><div class="vacio">Sin análisis para este activo todavía.</div></div>`;
+  const e = det.estado, s = det.stats || {}, sim = det.simbolo, px = (v) => fmtPx(sim, v);
+  const reg = FR_REG[e.regimen] || ["Sin datos suficientes", "mut", "Hacen falta más velas para leer la estructura."];
+  const rs = s.regimen?.[e.regimen];
+  const fresco = new Date(e.ultima_5m) > new Date(Date.now() - 40 * 60000);
+  const statReg = rs && rs.n ? `En este estado, 4 h después el precio estuvo <b>más arriba el ${Math.round(rs.sube / rs.n * 100)}%</b> de las veces (${rs.n} velas de 30 min).` : "";
+  const ruptura = (clave, lado, nivel, efecto) => {
+    const r = s.rupturas?.[clave];
+    const st = r && r.n ? ` Históricamente, tras esa ruptura siguió 1 ATR más el <b>${Math.round(r.sigue / r.n * 100)}%</b> y falló el ${Math.round(r.falla / r.n * 100)}% (${r.n} casos).` : " Aún sin casos suficientes.";
+    return `<li>Si cierra <b>${lado === 1 ? "por encima de" : "por debajo de"} ${px(nivel)}</b> → ${efecto}.${st}</li>`;
+  };
+  let niveles = "";
+  if (e.regimen === "alcista" || e.regimen === "reversion_bajista") niveles = ruptura(e.regimen + "_rompe_abajo", -1, e.nivel_abajo, "posible reversión bajista (pierde el último mínimo fractal)");
+  else if (e.regimen === "bajista" || e.regimen === "reversion_alcista") niveles = ruptura(e.regimen + "_rompe_arriba", 1, e.nivel_arriba, "posible reversión alcista (supera el último máximo fractal)");
+  else if (e.regimen === "acumulacion") niveles = ruptura("acumulacion_rompe_arriba", 1, e.nivel_arriba, "sale del rango al alza") + ruptura("acumulacion_rompe_abajo", -1, e.nivel_abajo, "sale del rango a la baja");
+  const f = e.fractal;
+  let fase;
+  if (f && f.fase === "entrada") {
+    const r = Math.abs(f.objetivo - f.entrada) / Math.abs(f.entrada - f.c2_extremo);
+    fase = `<b class="${f.lado === 1 ? "up" : "down"}">${frLado(f.lado)} en ${px(f.entrada)}</b> (CISD ${frHora(f.hora_entrada)}).
+      Stop ${px(f.c2_extremo)} · objetivo ${px(f.objetivo)} (lado opuesto de C1) · ${r < 0.3 ? "sin recorrido: el precio ya está en el objetivo" : r.toFixed(1) + " R"}.`;
+  } else if (f && f.fase === "esperando_cisd") {
+    fase = `C2 barrió el ${f.lado === 1 ? "mínimo" : "máximo"} de C1 y cerró dentro. <b>Entrada ${frLado(f.lado).toLowerCase()}</b> si una vela de 5 min cierra
+      ${f.lado === 1 ? "por encima de" : "por debajo de"} <b>${px(f.nivel_cisd)}</b> antes de que el precio pase ${px(f.c2_extremo)}. Objetivo ${px(f.objetivo)}.`;
+  } else if (f && f.fase === "invalidado") {
+    fase = `El setup de esta vela se invalidó: el precio superó el extremo de C2 (${px(f.c2_extremo)}) antes del CISD.`;
+  } else {
+    fase = `Sin setup ahora. Vigila la vela de 30 min en curso: si barre el máximo previo (${px(e.c_prev?.h)}) y cierra por debajo, se arma un setup <b>corto</b>;
+      si barre el mínimo previo (${px(e.c_prev?.l)}) y cierra por encima, uno <b>largo</b>.`;
+  }
+  const lado = f && f.fase !== "sin_setup" && f.lado ? f.lado : (["alcista", "reversion_alcista"].includes(e.regimen) ? 1 : ["bajista", "reversion_bajista"].includes(e.regimen) ? -1 : null);
+  const pr = lado === 1 ? det.prob_largo : lado === -1 ? det.prob_corto : ((det.prob_largo?.p_exito ?? 0) >= (det.prob_corto?.p_exito ?? 0) ? det.prob_largo : det.prob_corto);
+  const lin = (p, t) => p ? `<tr><td>${t}</td><td><b>${frPct(p.p_exito)}</b></td><td>${frPct(p.p_entrada)}</td><td>${p.n}</td><td class="${p.expectativa >= 0 ? "up" : "down"}">${p.expectativa > 0 ? "+" : ""}${Number(p.expectativa).toFixed(2)} R</td></tr>` : "";
+  return `<div class="card fr-det">
+    <div class="vivo-cab"><h3 style="margin:0">${esc(nombreCorto(sim))}</h3><span class="der px">${px(e.precio)}</span></div>
+    <div class="nota">${fresco ? "Última vela " + frHora(e.ultima_5m) : "Mercado cerrado · último dato " + frHora(e.ultima_5m)}</div>
+    <div class="grupo" style="margin-top:12px">Comportamiento actual</div>
+    <div class="fr-reg ${reg[1]}">${reg[0]}</div>
+    <p class="nota" style="margin:4px 0">${reg[2]} ${statReg}</p>
+    ${niveles ? `<ul class="fr-niv">${niveles}</ul>` : ""}
+    <div class="grupo">Modelo fractal (C1 · C2 · C3)</div>
+    <p style="margin:4px 0 8px;font-size:14.5px;line-height:1.5">${fase}</p>
+    ${pr ? `<div class="ej-fila"><div><div class="nota">Probabilidad de llegar al objetivo antes que al stop (${frLado(pr.lado).toLowerCase()}${pr.base === "regimen" ? ", en este régimen" : ""})</div>
+        <div class="nota">IC 90 %: ${frPct(pr.ic?.[0])}–${frPct(pr.ic?.[1])} · ${pr.n} operaciones · R planeado medio ${Number(pr.r_plan).toFixed(2)}</div></div>
+      <div class="ej-pct ${pr.p_exito >= 0.5 ? "up" : "down"}">${frPct(pr.p_exito)}</div></div>` : ""}
+    <div class="tabla-scroll"><table class="tabla"><tr><th>Lado</th><th>Acierto</th><th>Da entrada</th><th>Casos</th><th>Expectativa</th></tr>
+      ${lin(det.prob_largo, "Largo")}${lin(det.prob_corto, "Corto")}</table></div>
+    <div class="nota" style="margin-top:6px">"Da entrada": % de setups en que hubo CISD durante C3. La expectativa resta las pérdidas: un acierto alto con objetivos cortos (R &lt; 1) puede seguir perdiendo.</div>
+    <div id="fr-graf" class="caso-graf"></div>
+  </div>`;
+}
+
+function graficoFractal(det) {
+  const el = $("#fr-graf");
+  if (!el || !det?.velas?.length) return;
+  const sim = det.simbolo, e = det.estado || {}, f = e.fractal;
+  const ch = LightweightCharts.createChart(el, { ...opcionesGrafico(el, 300), timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false } });
+  estado.charts.push(ch);
+  const dec = decimales(sim, Number(det.velas.at(-1).c));
+  const s = ch.addCandlestickSeries({ upColor: "#22c55e", downColor: "#ef4444", borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444",
+    priceFormat: { type: "price", precision: dec, minMove: Math.pow(10, -dec) } });
+  const off = -new Date().getTimezoneOffset() * 60;
+  s.setData(det.velas.map((v) => ({ time: Math.floor(new Date(v.t).getTime() / 1000) + off, open: +v.o, high: +v.h, low: +v.l, close: +v.c })));
+  const linea = (p, color, t, estilo = 2) => p != null && s.createPriceLine({ price: +p, color, lineWidth: 1, lineStyle: estilo, axisLabelVisible: true, title: t });
+  linea(e.nivel_arriba, "#8a9bb8", "nivel ↑"); linea(e.nivel_abajo, "#8a9bb8", "nivel ↓");
+  if (f && f.fase !== "sin_setup") {
+    if (f.fase === "entrada") linea(f.entrada, "#60a5fa", "entrada", 0);
+    else linea(f.nivel_cisd, "#f59e0b", "CISD");
+    linea(f.c2_extremo, "#ef4444", "stop"); linea(f.objetivo, "#22c55e", "objetivo");
+  }
+  ch.timeScale().fitContent();
 }
 
 // ===================== BACKTEST DE ESTRATEGIAS (Fase 3) =====================
