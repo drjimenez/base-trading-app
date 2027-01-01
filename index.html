@@ -1357,7 +1357,7 @@ async function verAgentes() {
   $("#titulo").textContent = "Agentes";
   const c = $("#contenido");
   estado.ag = estado.ag || { vista: "resumen", filtro: "todas" };
-  const vistas = { resumen: "Resumen", activos: "Activos", estrategias: "Estrategias", sistema: "Sistema" };
+  const vistas = { resumen: "Resumen", bot: "Bot", activos: "Activos", estrategias: "Estrategias", sistema: "Sistema" };
   c.innerHTML = `<div class="seg" id="ag-seg">${Object.entries(vistas).map(([k, v]) =>
     `<button data-v="${k}" class="${estado.ag.vista === k ? "on" : ""}">${v}</button>`).join("")}</div><div id="ag-cuerpo"><div class="vacio">Cargando…</div></div>`;
   c.querySelectorAll("#ag-seg button").forEach((b) => b.addEventListener("click", () => { estado.ag.vista = b.dataset.v; verAgentes(); }));
@@ -1365,6 +1365,7 @@ async function verAgentes() {
   try {
     if (estado.ag.vista === "estrategias") return pintarAgEstrategias(el, await rpc("app_estrategias"));
     if (estado.ag.vista === "sistema") return verEstado(el);
+    if (estado.ag.vista === "bot") return pintarAgBot(el, await rpc("app_bot"));
     const d = await rpc("app_agentes");
     if (estado.ag.vista === "activos") return pintarAgActivos(el, d);
     pintarAgResumen(el, d);
@@ -1403,6 +1404,47 @@ function pintarAgResumen(el, d) {
         <span class="nota" style="grid-column:1/-1">Sube el ${(s.prob * 100).toFixed(0)}% de las veces vs ${(s.base * 100).toFixed(0)}% normal (${s.n} casos)</span></div>`).join("")}</div>` : ""}
     <p class="nota">Reporte del ${esc(d.mercado?.fecha || "—")}. Probabilidades históricas, no garantías.</p>`;
   el.querySelectorAll("[data-sim]").forEach((x) => x.addEventListener("click", () => verAgActivo(x.dataset.sim)));
+}
+
+// Bot 24/7 en simulado (public.app_bot): cuenta, operaciones, estrategias e ideas probadas
+function pintarAgBot(el, d) {
+  const c = d.control || {}, ops = d.operaciones || [], curva = d.curva || [];
+  const ini = Number(c.saldo_inicial), pat = Number(d.patrimonio), ret = pat / ini - 1;
+  const min = c.ultimo_tick ? (new Date(d.ahora) - new Date(c.ultimo_tick)) / 60000 : null;
+  const vivo = min != null && min <= 15;
+  const usd = (v) => "$" + Number(v).toLocaleString("es-CR", { maximumFractionDigits: 0 });
+  const abiertas = ops.filter((o) => o.estado === "abierta" && o.tomada);
+  const nomEst = Object.fromEntries((d.estrategias || []).map((e) => [e.codigo, e.nombre]));
+  const IDEA = { enterrada: "Descartada", observacion: "En observación", sin_datos: "Sin datos", inbox: "Por probar" };
+  const fila = (o) => `<div class="prob"><span><b>${esc(nombreCorto(o.simbolo))}</b> · ${esc(nomEst[o.estrategia] || o.estrategia)}</span>
+    <b class="${o.r_neto == null ? "mut" : clase(o.r_neto)}">${o.r_neto != null ? (o.r_neto >= 0 ? "+" : "") + Number(o.r_neto).toFixed(2) + " R" : o.estado === "sin_precio" ? "sin precio" : "abierta"}</b>
+    <span class="nota" style="grid-column:1/-1">${o.entrada != null ? `Entrada ${fmtPx(o.simbolo, o.entrada)} · stop ${fmtPx(o.simbolo, o.stop)} · ${fh(o.entrada_ts)}` : `Señal del ${esc(o.fecha_senal)}`}${o.salida != null ? ` · salida ${fmtPx(o.simbolo, o.salida)} (${esc(o.motivo_salida)})` : ""}${o.tomada ? "" : ` · no tomada: ${esc(o.motivo_omision || "")}`}</span></div>`;
+  let linea = "";
+  if (curva.length > 1) {
+    const v = curva.map((x) => Number(x.valor)), lo = Math.min(ini, ...v), hi = Math.max(ini, ...v), h = hi - lo || 1;
+    const y = (q) => (78 - (q - lo) / h * 72).toFixed(1);
+    linea = `<svg viewBox="0 0 300 84" preserveAspectRatio="none" style="width:100%;height:110px" role="img" aria-label="Patrimonio simulado por día">
+      <line x1="0" x2="300" y1="${y(ini)}" y2="${y(ini)}" stroke="var(--mut)" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
+      <polyline fill="none" stroke="var(--acc)" stroke-width="2" vector-effect="non-scaling-stroke" points="${v.map((q, i) => `${(i / (v.length - 1) * 300).toFixed(1)},${y(q)}`).join(" ")}"/></svg>`;
+  }
+  el.innerHTML = `
+    <div class="ef resumen"><h3>Bot 24/7 · dinero simulado</h3>
+      <p>${c.stop_activo ? `<b class="down">Entradas detenidas</b>: ${esc(c.stop_motivo || "STOP activo")}` : vivo ? "Funcionando" : '<b class="down">Sin señal del bot</b>'} · último paso ${fh(c.ultimo_tick)}${c.ultimo_error ? ` · error: ${esc(c.ultimo_error)}` : ""}</p>
+      <div class="grid3">
+        <div class="kpi"><span>Cuenta</span><b>${usd(pat)}</b></div>
+        <div class="kpi"><span>Resultado</span><b class="${clase(ret)}">${pctF(ret, 2)}</b></div>
+        <div class="kpi"><span>Abiertas</span><b>${abiertas.length} de ${c.max_abiertas}</b></div>
+      </div>${linea}</div>
+    <div class="card"><h3>Operaciones y señales</h3>${ops.map(fila).join("") || '<p class="nota" style="margin:0">Todavía no hay señales. El bot revisa cada moneda al cierre diario (6:00 pm de Costa Rica).</p>'}</div>
+    <div class="card"><h3>Estrategias en prueba</h3>${(d.estrategias || []).map((e) => `
+      <div class="prob"><b>${esc(e.nombre)}</b><b class="${e.estado === "pausada" ? "down" : "mut"}">${e.estado === "observacion" ? "En observación" : esc(e.estado)}</b>
+      <span class="nota" style="grid-column:1/-1">${esc(e.regla)}</span>
+      <span class="nota" style="grid-column:1/-1">${e.cerradas} cerradas${e.r_medio != null ? ` · media ${Number(e.r_medio).toFixed(2)} R` : ""}</span></div>`).join("")}</div>
+    <div class="card"><h3>Ideas probadas</h3>${(d.ideas || []).map((i) => `
+      <div class="prob"><b>${esc(i.comportamiento)}</b><b class="mut">${esc(IDEA[i.estado] || i.estado)}</b>
+      <span class="nota" style="grid-column:1/-1">${esc(i.motivo || "")}${i.evidencia?.pf != null ? ` · factor ${i.evidencia.pf} en ${i.evidencia.n} operaciones` : ""}</span></div>`).join("")}</div>
+    <div class="card"><h3>Límites de riesgo</h3><p class="nota" style="margin:0">Por operación ${c.riesgo_op_pct} % · estrategias parecidas ${c.riesgo_familia_pct} % · pérdida diaria ${c.perdida_dia_pct} % · semanal ${c.perdida_semana_pct} % · se detiene con una caída de ${c.caida_max_pct} %. Costos: ${c.desliz_pct} % por lado y ${c.noche_pct} % por noche.</p></div>
+    <p class="nota">Simulación con precios de FOREX.com. No envía órdenes a ninguna cuenta.</p>`;
 }
 
 function pintarAgActivos(el, d) {
