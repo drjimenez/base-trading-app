@@ -231,7 +231,7 @@ const db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSe
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const TIPOS = { etf: "ETF e índices", accion: "Acciones", materia_prima: "Materias primas", divisa: "Forex", cripto: "Cripto", indice: "Índices", futuro: "Futuros de índices" };
-const decimales = (sim, v) => sim.endsWith("=X") ? (sim.includes("JPY") ? 3 : 5) : Math.abs(v) >= 1000 ? 2 : 2;
+const decimales = (sim, v) => sim.endsWith("=X") ? (sim.includes("JPY") ? 3 : 5) : sim.endsWith("-USD") && Math.abs(v) < 10 ? 4 : 2;
 const fmtPx = (sim, v) => v == null ? "—" : Number(v).toLocaleString("es-CR", { minimumFractionDigits: decimales(sim, v), maximumFractionDigits: decimales(sim, v) });
 const fmtPct = (v, d = 2) => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toLocaleString("es-CR", { minimumFractionDigits: d, maximumFractionDigits: d }) + "%";
 const clase = (v) => v == null ? "mut" : v >= 0 ? "up" : "down";
@@ -300,12 +300,12 @@ $("#f-login").addEventListener("submit", async (ev) => {
 // ===================== NAVEGACIÓN =====================
 document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => irTab(b.dataset.tab)));
 $("#b-atras").addEventListener("click", () => irTab(estado.volverA || "mercados"));
-$("#b-refrescar").addEventListener("click", () => estado.detalle ? verDetalle(estado.detalle) : estado.agDet ? verAgActivo(estado.agDet) : irTab(estado.tab));
+$("#b-refrescar").addEventListener("click", () => estado.detalle ? verDetalle(estado.detalle) : estado.botOp ? verBotOp(estado.botOp) : estado.agDet ? verAgActivo(estado.agDet) : irTab(estado.tab));
 
 function irTab(tab) {
   clearInterval(estado.timer);
   if (tab === "estado") tab = "agentes";
-  estado.tab = tab; estado.detalle = null; estado.agDet = null; limpiarGraficos();
+  estado.tab = tab; estado.detalle = null; estado.agDet = null; estado.botOp = null; limpiarGraficos();
   document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   $("#b-atras").classList.add("oculto");
   window.scrollTo(0, 0);
@@ -1416,9 +1416,9 @@ function pintarAgBot(el, d) {
   const abiertas = ops.filter((o) => o.estado === "abierta" && o.tomada);
   const nomEst = Object.fromEntries((d.estrategias || []).map((e) => [e.codigo, e.nombre]));
   const IDEA = { enterrada: "Descartada", observacion: "En observación", sin_datos: "Sin datos", inbox: "Por probar" };
-  const fila = (o) => `<div class="prob"><span><b>${esc(nombreCorto(o.simbolo))}</b> · ${esc(nomEst[o.estrategia] || o.estrategia)}</span>
+  const fila = (o) => `<div class="prob" ${o.entrada != null ? `data-op="${o.id}" role="button" tabindex="0" style="cursor:pointer"` : ""}><span><b>${esc(nombreCorto(o.simbolo))}</b> · ${esc(nomEst[o.estrategia] || o.estrategia)}</span>
     <b class="${o.r_neto == null ? "mut" : clase(o.r_neto)}">${o.r_neto != null ? (o.r_neto >= 0 ? "+" : "") + Number(o.r_neto).toFixed(2) + " R" : o.estado === "sin_precio" ? "sin precio" : "abierta"}</b>
-    <span class="nota" style="grid-column:1/-1">${o.entrada != null ? `Entrada ${fmtPx(o.simbolo, o.entrada)} · stop ${fmtPx(o.simbolo, o.stop)} · ${fh(o.entrada_ts)}` : `Señal del ${esc(o.fecha_senal)}`}${o.salida != null ? ` · salida ${fmtPx(o.simbolo, o.salida)} (${esc(o.motivo_salida)})` : ""}${o.tomada ? "" : ` · no tomada: ${esc(o.motivo_omision || "")}`}</span></div>`;
+    <span class="nota" style="grid-column:1/-1">${o.entrada != null ? `Entrada ${fmtPx(o.simbolo, o.entrada)} · stop ${fmtPx(o.simbolo, o.stop)} · ${fh(o.entrada_ts)}` : `Señal del ${esc(o.fecha_senal)}`}${o.salida != null ? ` · salida ${fmtPx(o.simbolo, o.salida)} (${esc(o.motivo_salida)})` : ""}${o.tomada ? "" : ` · no tomada: ${esc(o.motivo_omision || "")}`}${o.entrada != null ? ' · <span style="color:var(--acc)">Ver gráfico ›</span>' : ""}</span></div>`;
   let linea = "";
   if (curva.length > 1) {
     const v = curva.map((x) => Number(x.valor)), lo = Math.min(ini, ...v), hi = Math.max(ini, ...v), h = hi - lo || 1;
@@ -1445,6 +1445,126 @@ function pintarAgBot(el, d) {
       <span class="nota" style="grid-column:1/-1">${esc(i.motivo || "")}${i.evidencia?.pf != null ? ` · factor ${i.evidencia.pf} en ${i.evidencia.n} operaciones` : ""}</span></div>`).join("")}</div>
     <div class="card"><h3>Límites de riesgo</h3><p class="nota" style="margin:0">Por operación ${c.riesgo_op_pct} % · estrategias parecidas ${c.riesgo_familia_pct} % · pérdida diaria ${c.perdida_dia_pct} % · semanal ${c.perdida_semana_pct} % · se detiene con una caída de ${c.caida_max_pct} %. Costos: ${c.desliz_pct} % por lado y ${c.noche_pct} % por noche.</p></div>
     <p class="nota">Simulación con precios de FOREX.com. No envía órdenes a ninguna cuenta.</p>`;
+  el.querySelectorAll("[data-op]").forEach((x) => {
+    x.addEventListener("click", () => verBotOp(Number(x.dataset.op)));
+    x.addEventListener("keydown", (e) => { if (e.key === "Enter") verBotOp(Number(x.dataset.op)); });
+  });
+}
+
+// Gráfico de una operación del bot: entrada, stop y nivel de salida por regla
+const masDias = (f, n) => new Date(Date.parse(f + "T00:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+async function verBotOp(id) {
+  limpiarGraficos(); estado.botOp = id; estado.volverA = "agentes";
+  $("#b-atras").classList.remove("oculto");
+  window.scrollTo(0, 0);
+  const cont = $("#contenido");
+  cont.innerHTML = `<div class="vacio">Cargando…</div>`;
+  const vigente = () => estado.botOp === id && cont.isConnected;
+  let d, o, filas, hoyNY, hoy;
+  try {
+    d = await rpc("app_bot");
+    o = (d.operaciones || []).find((x) => x.id === id);
+    if (!o) throw new Error("Esta operación ya no está en la lista.");
+    const edad = Math.ceil((Date.parse(d.ahora) - Date.parse(o.entrada_ts)) / 864e5);
+    filas = await rpc("app_precios", { p_simbolo: o.simbolo, p_dias: Math.min(3700, edad + 60) });
+    hoyNY = new Date(d.ahora).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+    hoy = await rpc("app_velas_caso", { p_simbolo: o.simbolo, p_fecha: hoyNY });
+  } catch (e) { if (vigente()) mostrarError(e); return; }
+  if (!vigente()) return;
+  const sim = o.simbolo, c = d.control || {}, abierta = o.estado === "abierta";
+  const ent = Number(o.entrada), sl = Number(o.stop), sal = o.salida != null ? Number(o.salida) : null;
+  $("#titulo").textContent = nombreCorto(sim);
+  // velas diarias UTC; la de hoy se arma con las de 5 min
+  const diaUTC = d.ahora.slice(0, 10), fEnt = new Date(o.entrada_ts).toISOString().slice(0, 10);
+  const dia = filas.map((f) => ({ time: f.fecha, open: +f.apertura, high: +f.maximo, low: +f.minimo, close: +f.cierre }));
+  const v5 = (hoy.velas || []).map((v) => v.map(Number)), deHoy = v5.filter((v) => new Date(v[0] * 1000).toISOString().slice(0, 10) === diaUTC);
+  if (deHoy.length && deHoy[0][0] % 86400 === 0) {
+    while (dia.length && dia.at(-1).time >= diaUTC) dia.pop();
+    dia.push({ time: diaUTC, open: deHoy[0][1], high: Math.max(...deHoy.map((v) => v[2])), low: Math.min(...deHoy.map((v) => v[3])), close: deHoy.at(-1)[4] });
+  }
+  const cerr = dia.filter((x) => x.time < diaUTC), ultimo = v5.length ? v5.at(-1)[4] : dia.at(-1)?.close;
+  // salida por regla (el bot no usa un objetivo fijo)
+  let regla = null, reglaTxt = "";
+  if (abierta && o.estrategia === "rup20" && cerr.length >= 10) {
+    regla = Math.min(...cerr.slice(-10).map((x) => x.low));
+    reglaTxt = `Sale si el cierre diario baja de ${fmtPx(sim, regla)}, el mínimo de los últimos 10 días. Este nivel cambia cada día.`;
+  } else if (abierta && o.estrategia === "tend28") {
+    let rev = masDias(fEnt, 4); while (rev < diaUTC) rev = masDias(rev, 5);
+    regla = dia.find((x) => x.time === masDias(rev, -28))?.close ?? null;
+    if (regla != null) reglaTxt = `Próxima revisión: cierre del ${rev.split("-").reverse().join("/")}. Sale si queda en ${fmtPx(sim, regla)} o menos, el cierre de 28 días antes.`;
+  }
+  const noches = Math.floor((Date.parse(d.ahora) + 72e5) / 864e5) - Math.floor((Date.parse(o.entrada_ts) + 72e5) / 864e5);
+  const pnl = abierta ? Number(o.unidades) * (ultimo * (1 - c.desliz_pct / 100) - ent - ent * c.noche_pct / 100 * noches) : Number(o.pnl_usd);
+  const erre = abierta ? pnl / Number(o.riesgo_usd) : Number(o.r_neto);
+  const signo = (v, n) => (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(n);
+  const nomEst = (d.estrategias || []).find((e) => e.codigo === o.estrategia)?.nombre || o.estrategia;
+  const nivel = (color, n, v, extra) => `<div class="prob"><span><i style="display:inline-block;width:14px;height:3px;border-radius:2px;background:${color};margin-right:8px;vertical-align:middle"></i>${n}</span><b>${fmtPx(sim, v)}</b>${extra ? `<span class="nota" style="grid-column:1/-1">${extra}</span>` : ""}</div>`;
+  cont.innerHTML = `
+    <div class="card"><div class="mut" style="font-size:13px">Compra · ${esc(nomEst)}${o.tomada ? "" : " · señal no tomada"}</div>
+      <div class="big">${fmtPx(sim, abierta ? ultimo : sal)}</div>
+      <div class="nota">${abierta ? "Precio actual, con algo de retraso" : `Cerrada el ${fh(o.salida_ts)} por ${esc(o.motivo_salida)}`}</div>
+      <div class="grid3" style="margin-top:10px">
+        <div class="kpi"><span>Resultado${abierta ? " aprox." : ""}</span><b class="${clase(erre)}">${signo(erre, 2)} R</b></div>
+        <div class="kpi"><span>${o.tomada ? "Simulado" : "Imaginario"}</span><b class="${clase(pnl)}">${pnl >= 0 ? "+" : "−"}$${Math.abs(pnl).toFixed(2)}</b></div>
+        <div class="kpi"><span>Riesgo</span><b>$${Number(o.riesgo_usd).toFixed(2)}</b></div>
+      </div></div>
+    <div class="card">
+      <div class="seg" id="bo-seg"><button data-v="dia">Diario</button><button data-v="ent">5 min · entrada</button><button data-v="hoy">5 min · ${abierta ? "hoy" : "salida"}</button></div>
+      <div id="bo-graf"></div></div>
+    <div class="card"><h3>Niveles</h3>
+      ${nivel("#60a5fa", "Entrada", ent, fh(o.entrada_ts))}
+      ${nivel("#ef4444", "Stop (SL)", sl, `${fmtPct((sl / ent - 1) * 100)} desde la entrada`)}
+      ${regla != null ? nivel("#f59e0b", "Salida por regla", regla, esc(reglaTxt)) : ""}
+      ${sal != null ? nivel("#e6edf7", "Salida", sal, fh(o.salida_ts)) : ""}
+      <p class="nota" style="margin:8px 0 0">Esta estrategia no usa un objetivo de ganancia (TP) fijo: deja correr la subida hasta que se cumple su regla de salida.</p></div>
+    <p class="nota">Velas de Yahoo; la entrada y el stop usan precios de FOREX.com, así que puede haber una pequeña diferencia.</p>`;
+  const caja = $("#bo-graf"), cache = { [hoyNY]: hoy };
+  const pinta = async (vista) => {
+    estado.botVista = vista;
+    $("#bo-seg").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === vista));
+    limpiarGraficos(); caja.innerHTML = `<div class="vacio">Cargando velas…</div>`;
+    const off = -new Date().getTimezoneOffset() * 60;
+    let velas = dia, tE = fEnt, tS = o.salida_ts ? new Date(o.salida_ts).toISOString().slice(0, 10) : null;
+    if (vista !== "dia") {
+      const ts = vista === "ent" ? o.entrada_ts : o.salida_ts || d.ahora, f = new Date(ts).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      try { cache[f] = cache[f] || await rpc("app_velas_caso", { p_simbolo: sim, p_fecha: f }); } catch (e) { if (vigente()) caja.innerHTML = `<div class="vacio">${esc(e.message || e)}</div>`; return; }
+      if (!vigente() || estado.botVista !== vista) return;
+      const paso = cache[f].intervalo * 60, aVela = (t) => Math.floor(Date.parse(t) / 1000 / paso) * paso + off;
+      velas = (cache[f].velas || []).map((v) => ({ time: v[0] + off, open: +v[1], high: +v[2], low: +v[3], close: +v[4] }));
+      tE = aVela(o.entrada_ts); tS = o.salida_ts ? aVela(o.salida_ts) : null;
+    }
+    caja.innerHTML = "";
+    if (!velas.length) { caja.innerHTML = `<div class="vacio">No hay velas para ese día.</div>`; return; }
+    const opc = opcionesGrafico(caja, 340);
+    const ch = LightweightCharts.createChart(caja, { ...opc, timeScale: { borderVisible: false, timeVisible: vista !== "dia", secondsVisible: false, rightOffset: 4 } });
+    estado.charts.push(ch);
+    const n = decimales(sim, ent), priceFormat = { type: "price", precision: n, minMove: Math.pow(10, -n) };
+    const niveles = [ent, sl, regla, sal].filter((x) => x != null);
+    // zona de riesgo entre la entrada y el stop
+    const enPos = velas.filter((v) => v.time >= tE && (tS == null || v.time <= tS));
+    if (enPos.length) {
+      const z = ch.addBaselineSeries({ baseValue: { type: "price", price: ent }, lineVisible: false, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+        topFillColor1: "rgba(34,197,94,.16)", topFillColor2: "rgba(34,197,94,.16)", bottomFillColor1: "rgba(239,68,68,.16)", bottomFillColor2: "rgba(239,68,68,.16)", topLineColor: "transparent", bottomLineColor: "transparent" });
+      z.setData(enPos.map((v) => ({ time: v.time, value: sl })));
+    }
+    const s = ch.addCandlestickSeries({ upColor: "#22c55e", downColor: "#ef4444", borderVisible: false, wickUpColor: "#22c55e", wickDownColor: "#ef4444", priceFormat, priceLineVisible: false,
+      autoscaleInfoProvider: (orig) => { const a = orig(); if (!a) return a; return { ...a, priceRange: { minValue: Math.min(a.priceRange.minValue, ...niveles), maxValue: Math.max(a.priceRange.maxValue, ...niveles) } }; } });
+    s.setData(velas);
+    const linea = (price, color, title, lineStyle = 0) => s.createPriceLine({ price, color, title, lineStyle, lineWidth: 1, axisLabelVisible: true });
+    linea(ent, "#60a5fa", "Entrada"); linea(sl, "#ef4444", "SL");
+    if (regla != null) linea(regla, "#f59e0b", "Salida regla", 2);
+    if (sal != null) linea(sal, "#e6edf7", "Salida", 2);
+    const t0 = velas[0].time, t1 = velas.at(-1).time, m = [];
+    if (tE >= t0 && tE <= t1) m.push({ time: tE, position: "belowBar", color: "#60a5fa", shape: "arrowUp", text: "Entrada" });
+    if (tS != null && tS >= t0 && tS <= t1) m.push({ time: tS, position: "aboveBar", color: "#e6edf7", shape: "arrowDown", text: "Salida" });
+    s.setMarkers(m);
+    const i = velas.findIndex((v) => v.time >= tE), fin = velas.length + 3;
+    if (vista === "dia") { const desde = Math.max(0, (i < 0 ? velas.length : i) - 25); ch.timeScale().setVisibleLogicalRange({ from: desde, to: velas.length + Math.max(6, (velas.length - desde) * .4) }); }
+    else if (vista === "ent" && i >= 0) ch.timeScale().setVisibleLogicalRange({ from: Math.max(0, i - 50), to: Math.min(fin, i + 50) });
+    else ch.timeScale().setVisibleLogicalRange({ from: Math.max(0, velas.length - 100), to: fin });
+  };
+  $("#bo-seg").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => pinta(b.dataset.v)));
+  pinta("dia");
 }
 
 function pintarAgActivos(el, d) {
